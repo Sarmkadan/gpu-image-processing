@@ -445,24 +445,14 @@ public sealed class WorkgroupOptimizationCache : IDisposable
 
     private void LogCacheHit(CacheKey key, WorkgroupConfiguration config)
     {
-        _logger.LogDebug("Cache HIT for device '{Device}' shader '{Hash}' size [{Width}×{Height}] -> [{X}×{Y}]",
-            key.DeviceName,
-            key.ShaderHash,
-            key.WidthBucket,
-            key.HeightBucket,
-            config.WorkgroupSizeX,
-            config.WorkgroupSizeY);
+        ComputeShaderPipelineLog.CacheHit(_logger, key.DeviceName, key.ShaderHash,
+            key.WidthBucket, key.HeightBucket, config.WorkgroupSizeX, config.WorkgroupSizeY);
     }
 
     private void LogCacheMiss(CacheKey key, WorkgroupConfiguration config)
     {
-        _logger.LogDebug("Cache MISS for device '{Device}' shader '{Hash}' size [{Width}×{Height}] -> [{X}×{Y}]",
-            key.DeviceName,
-            key.ShaderHash,
-            key.WidthBucket,
-            key.HeightBucket,
-            config.WorkgroupSizeX,
-            config.WorkgroupSizeY);
+        ComputeShaderPipelineLog.CacheMiss(_logger, key.DeviceName, key.ShaderHash,
+            key.WidthBucket, key.HeightBucket, config.WorkgroupSizeX, config.WorkgroupSizeY);
     }
 
     // -- Nested types --------------------------------------------------------

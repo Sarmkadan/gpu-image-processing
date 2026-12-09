@@ -273,7 +273,9 @@ public sealed class ComputeShaderPipeline : IComputeShaderPipeline
                     _options.DefaultLocalMemoryPerThreadBytes, _options.DefaultStrategy);
         }
 
+        string sourceHash = ComputeShaderPipelineLog.ComputeSourceHash(pass.KernelSource);
         var sw = Stopwatch.StartNew();
+        ComputeShaderPipelineLog.PassCompileStarted(_logger, pass.KernelName, sourceHash, pass.KernelSource.Length);
 
         try
         {
@@ -281,12 +283,11 @@ public sealed class ComputeShaderPipeline : IComputeShaderPipeline
             sw.Stop();
 
             double occupancy = pass.WorkgroupConfiguration.EstimatedOccupancy;
+            ComputeShaderPipelineLog.PassCompileCompleted(_logger, pass.KernelName, sw.Elapsed.TotalMilliseconds, sourceHash);
 
             if (_options.EnableProfiling && occupancy < _options.OccupancyWarningThreshold)
             {
-                _logger.LogWarning(
-                    "Pass '{Kernel}' low occupancy {Occ:P0} (threshold {Thr:P0})",
-                    pass.KernelName, occupancy, _options.OccupancyWarningThreshold);
+                ComputeShaderPipelineLog.PassLowOccupancy(_logger, pass.KernelName, occupancy, _options.OccupancyWarningThreshold);
             }
 
             return new PassExecutionRecord(pass.Id, pass.KernelName, true, sw.Elapsed, occupancy);
@@ -294,8 +295,7 @@ public sealed class ComputeShaderPipeline : IComputeShaderPipeline
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
-            _logger.LogError(ex, "Pass '{Kernel}' failed after {Ms:F1} ms",
-                pass.KernelName, sw.Elapsed.TotalMilliseconds);
+            ComputeShaderPipelineLog.PassFailed(_logger, pass.KernelName, sw.Elapsed.TotalMilliseconds, ex);
 
             return new PassExecutionRecord(pass.Id, pass.KernelName, false, sw.Elapsed, 0.0, ex.Message);
         }
