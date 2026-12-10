@@ -93,8 +93,7 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
                 nameof(passes));
 
         var retryCount = 0;
-        Exception? lastException = null;
-        PipelineExecutionResult? lastResult = null;
+        GpuException? lastGpuException = null;
         GpuDevice? currentDevice = null;
 
         while (retryCount <= _maxRetries)
@@ -126,42 +125,12 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
                 }
 
                 // If execution failed but not due to GPU exception, don't retry
-                if (result.ErrorMessage != null && !result.ErrorMessage.Contains("GpuException"))
-                {
-                    _logger.LogWarning(
-                        "Pipeline failed with non-GPU error after {Attempt} attempt(s): {Error}",
-                        retryCount + 1,
-                        result.ErrorMessage);
-                    return result;
-                }
-
-                // Check if the error is transient and retryable
-                var gpuException = TryExtractGpuException(result.ErrorMessage);
-                if (gpuException == null || !gpuException.IsTransientError())
-                {
-                    _logger.LogWarning(
-                        "Pipeline failed with fatal GPU error after {Attempt} attempt(s): {ErrorCode}",
-                        retryCount + 1,
-                        gpuException?.ErrorCode?.ToString("X8") ?? "Unknown");
-                    return result;
-                }
-
-                // Transient error - log and retry
+                // (non-GPU errors are returned as failed results, not thrown)
                 _logger.LogWarning(
-                    "Transient GPU error detected (attempt {Attempt}/{MaxAttempts}): {ErrorCode} - {DeviceName}",
+                    "Pipeline failed with non-GPU error after {Attempt} attempt(s): {Error}",
                     retryCount + 1,
-                    _maxRetries + 1,
-                    gpuException.ErrorCode?.ToString("X8") ?? "Unknown",
-                    gpuException.DeviceName ?? "Unknown");
-
-                lastResult = result;
-                lastException = gpuException;
-                retryCount++;
-
-                // Apply exponential backoff with jitter
-                var delayMs = CalculateBackoffDelay(retryCount);
-                _logger.LogInformation("Waiting {DelayMs}ms before retry...", delayMs);
-                await Task.Delay(delayMs, cancellationToken);
+                    result.ErrorMessage ?? "Unknown error");
+                return result;
             }
             catch (GpuException gpuEx) when (gpuEx.IsTransientError())
             {
@@ -172,7 +141,7 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
                     gpuEx.ErrorCode?.ToString("X8") ?? "Unknown",
                     gpuEx.DeviceName ?? "Unknown");
 
-                lastException = gpuEx;
+                lastGpuException = gpuEx;
                 retryCount++;
 
                 // Apply exponential backoff with jitter
@@ -182,19 +151,24 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
             }
             catch (GpuException gpuEx)
             {
-                // Fatal GPU error - don't retry
+                // Fatal GPU error - don't retry, re-throw with context
                 _logger.LogError(
                     gpuEx,
                     "Fatal GPU exception after {Attempt} attempt(s): {ErrorCode}",
                     retryCount + 1,
                     gpuEx.ErrorCode?.ToString("X8") ?? "Unknown");
 
-                // Re-throw with appropriate error code
                 throw new GpuException(
                     $"GPU operation failed after {retryCount} retry attempts: {gpuEx.Message}",
                     gpuEx,
                     gpuEx.DeviceName,
                     gpuEx.ErrorCode ?? AppConstants.ErrorCodes.GpuInitializationFailed);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancellation is not retryable
+                _logger.LogWarning("Pipeline cancelled after {Attempt} attempt(s)", retryCount + 1);
+                throw;
             }
             catch (Exception ex)
             {
@@ -208,18 +182,18 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
         }
 
         // If we exhausted retries, throw the last exception
-        if (lastException != null)
+        if (lastGpuException != null)
         {
             _logger.LogError(
-                lastException,
+                lastGpuException,
                 "GPU operation failed after {MaxRetries} retry attempts",
                 _maxRetries);
 
             throw new GpuException(
-                $"GPU operation failed after {_maxRetries} retry attempts: {lastException.Message}",
-                lastException,
-                lastException is GpuException gpuEx ? gpuEx.DeviceName : null,
-                lastException is GpuException gpuEx2 ? gpuEx2.ErrorCode ?? AppConstants.ErrorCodes.GpuInitializationFailed : AppConstants.ErrorCodes.GpuInitializationFailed);
+                $"GPU operation failed after {_maxRetries} retry attempts: {lastGpuException.Message}",
+                lastGpuException,
+                lastGpuException.DeviceName,
+                lastGpuException.ErrorCode ?? AppConstants.ErrorCodes.GpuInitializationFailed);
         }
 
         throw new InvalidOperationException("Unexpected error state - no exception recorded but retries exhausted");
@@ -234,7 +208,7 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
         ArgumentNullException.ThrowIfNull(pass);
 
         var retryCount = 0;
-        Exception? lastException = null;
+        GpuException? lastGpuException = null;
         var currentDeviceId = deviceId;
 
         while (retryCount <= _maxRetries)
@@ -260,7 +234,7 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
                     _maxRetries + 1,
                     gpuEx.ErrorCode?.ToString("X8") ?? "Unknown");
 
-                lastException = gpuEx;
+                lastGpuException = gpuEx;
                 retryCount++;
 
                 var delayMs = CalculateBackoffDelay(retryCount);
@@ -280,6 +254,12 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
                     gpuEx.DeviceName,
                     gpuEx.ErrorCode ?? AppConstants.ErrorCodes.KernelCompilationFailed);
             }
+            catch (OperationCanceledException)
+            {
+                // Cancellation is not retryable
+                _logger.LogWarning("Workgroup optimization cancelled after {Attempt} attempt(s)", retryCount + 1);
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger.LogError(
@@ -290,13 +270,13 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
             }
         }
 
-        if (lastException != null)
+        if (lastGpuException != null)
         {
             throw new GpuException(
-                $"Workgroup optimization failed after {_maxRetries} retry attempts: {lastException.Message}",
-                lastException is GpuException gpuEx ? gpuEx : null,
-                lastException is GpuException gpuEx2 ? gpuEx2.DeviceName : null,
-                AppConstants.ErrorCodes.KernelCompilationFailed);
+                $"Workgroup optimization failed after {_maxRetries} retry attempts: {lastGpuException.Message}",
+                lastGpuException,
+                lastGpuException.DeviceName,
+                lastGpuException.ErrorCode ?? AppConstants.ErrorCodes.KernelCompilationFailed);
         }
 
         throw new InvalidOperationException("Unexpected error state during workgroup optimization");
@@ -344,29 +324,5 @@ public sealed class ResilientComputeShaderPipeline : IComputeShaderPipeline
         var delayMs = (int)(exponentialDelay * jitterFactor);
 
         return delayMs;
-    }
-
-    private GpuException? TryExtractGpuException(string? errorMessage)
-    {
-        if (string.IsNullOrWhiteSpace(errorMessage))
-            return null;
-
-        // Try to extract GpuException from error message
-        // Look for patterns like "GpuException" or error codes
-        if (errorMessage.Contains("GpuException") || errorMessage.Contains("device lost") ||
-            errorMessage.Contains("timeout") || errorMessage.Contains("out of memory"))
-        {
-            // Create a synthetic GpuException with appropriate error code
-            int errorCode = -1; // Generic error
-
-            if (errorMessage.Contains("device lost") || errorMessage.Contains("timeout"))
-                errorCode = unchecked((int)0x80000002); // CL_DEVICE_NOT_AVAILABLE or timeout
-            else if (errorMessage.Contains("out of memory"))
-                errorCode = 0x00000003; // CL_OUT_OF_DEVICE_MEMORY
-
-            return new GpuException(errorMessage, errorCode: errorCode);
-        }
-
-        return null;
     }
 }

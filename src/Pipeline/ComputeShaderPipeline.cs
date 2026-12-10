@@ -158,6 +158,13 @@ public sealed class ComputeShaderPipeline : IComputeShaderPipeline
             AccumulateStats(result);
             throw;
         }
+        catch (GpuException)
+        {
+            // Let GPU exceptions propagate for the resilience decorator to handle
+            pipelineSw.Stop();
+            _performanceMonitor.RecordOperation(pipelineSw.Elapsed.TotalMilliseconds, success: false);
+            throw;
+        }
         catch (Exception ex)
         {
             pipelineSw.Stop();
@@ -292,7 +299,18 @@ public sealed class ComputeShaderPipeline : IComputeShaderPipeline
 
             return new PassExecutionRecord(pass.Id, pass.KernelName, true, sw.Elapsed, occupancy);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            throw;
+        }
+        catch (GpuException)
+        {
+            // Let GPU exceptions propagate for the resilience decorator to handle
+            sw.Stop();
+            throw;
+        }
+        catch (Exception ex)
         {
             sw.Stop();
             ComputeShaderPipelineLog.PassFailed(_logger, pass.KernelName, sw.Elapsed.TotalMilliseconds, ex);
